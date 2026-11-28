@@ -32,6 +32,7 @@ from dotenv import load_dotenv
 from telethon import errors
 from telethon.sessions import StringSession
 from telethon.sync import TelegramClient
+from telegram_mcp.account_labels import canonical_account_label
 from telegram_mcp.client_identity import client_identity_kwargs
 from telegram_mcp.install_guard import UnsafeInstallationError, assert_safe_distribution
 
@@ -156,11 +157,27 @@ def _qr_login(client: TelegramClient) -> None:
     sys.exit(1)
 
 
+_CODE_DELIVERY_HINTS = {
+    "SentCodeTypeApp": "inside the Telegram app (chat with 'Telegram')",
+    "SentCodeTypeSms": "by SMS",
+    "SentCodeTypeCall": "by phone call",
+    "SentCodeTypeFlashCall": "by flash call",
+    "SentCodeTypeMissedCall": "by missed call",
+    "SentCodeTypeEmailCode": "by email",
+    "SentCodeTypeFragmentSms": "by SMS (Fragment)",
+}
+
+
+def _code_delivery_hint(sent) -> str:
+    name = type(getattr(sent, "type", None)).__name__
+    return _CODE_DELIVERY_HINTS.get(name, "by Telegram")
+
+
 def _phone_login(client: TelegramClient) -> None:
     phone = input("Please enter your phone (or bot token): ")
 
     try:
-        client.send_code_request(phone)
+        sent = client.send_code_request(phone)
     except errors.FloodWaitError as e:
         print(f"\nFlood wait error; you must wait {e.seconds} seconds before trying again.")
         client.disconnect()
@@ -174,12 +191,56 @@ def _phone_login(client: TelegramClient) -> None:
         client.disconnect()
         sys.exit(1)
 
-    code = input("\nPlease enter the code you received: ")
-    try:
-        client.sign_in(phone, code)
-    except errors.SessionPasswordNeededError:
-        pw = getpass.getpass("Two-factor authentication enabled. Please enter your password: ")
-        client.sign_in(password=pw)
+    print(f"\nTelegram sent the login code {_code_delivery_hint(sent)}.")
+    print("Enter only the newest code; older codes stop working after a new request.")
+
+    for _ in range(3):
+        code = input("\nPlease enter the code you received: ").strip()
+        if not code:
+            print("No code entered, nothing was submitted. Try again.")
+            continue
+        try:
+            client.sign_in(phone=phone, code=code, phone_code_hash=sent.phone_code_hash)
+            break
+        except errors.SessionPasswordNeededError:
+            # Telegram accepted the code and is waiting for the cloud password.
+            break
+        except errors.PhoneCodeInvalidError:
+            print("Telegram rejected that code. Check the newest message and try again.")
+        except errors.PhoneCodeExpiredError:
+            print("\nThe code has expired. Run the generator again.")
+            client.disconnect()
+            sys.exit(1)
+    else:
+        print("\nToo many invalid codes. Run the generator again.")
+        client.disconnect()
+        sys.exit(1)
+
+    # get_me() performs a server round-trip, so a session that is still waiting
+    # for 2FA is not mistaken for a completed login.
+    if client.get_me() is not None:
+        return
+
+    print("\n" + "=" * 60)
+    print("2FA REQUIRED: Telegram accepted the code and now needs your")
+    print("cloud password (Settings -> Privacy and Security -> Two-Step Verification).")
+    print("Type it and press Enter. Input is hidden; this is normal.")
+    print("=" * 60)
+    while True:
+        pw = getpass.getpass("2FA password: ")
+        if not pw:
+            print("Password cannot be empty. Try again.")
+            continue
+        try:
+            client.sign_in(password=pw)
+        except errors.PasswordHashInvalidError:
+            print("Password not accepted. Try again.")
+            continue
+        except errors.SessionPasswordNeededError:
+            continue
+        if client.get_me() is not None:
+            return
+        print("Password not accepted. Try again.")
 
 
 def main() -> None:
@@ -205,7 +266,8 @@ def main() -> None:
     print("This script will generate a session string for your Telegram account.")
     print("The generated session string can be added to your .env file.")
     print(
-        "\nYour credentials will NOT be stored on any server and are only used for local authentication.\n"
+        "\nYour credentials will NOT be stored on any server and are only "
+        "used for local authentication.\n"
     )
 
     try:
@@ -217,6 +279,9 @@ def main() -> None:
     except EOFError:
         # Non-interactive stdin (piped/scripted runs): fall back to the default label.
         label = ""
+    # The suggested env var must match what the migrator and the server read:
+    # `export TELEGRAM_SESSION_STRING_MY-WORK=...` is not valid shell syntax.
+    label = canonical_account_label(label)
 
     if args.qr:
         method = "1"
@@ -238,6 +303,12 @@ def main() -> None:
             else:
                 _phone_login(client)
 
+        if client.get_me() is None:
+            print("\nError: Telegram did not authorize the session.")
+            print("No session string was saved. Run the generator again.")
+            client.disconnect()
+            sys.exit(1)
+
         session_string = StringSession.save(client.session)
 
         if label:
@@ -254,13 +325,16 @@ def main() -> None:
 
         try:
             choice = input(
-                "\nWould you like to automatically update your .env file with this session string? (y/N): "
+                "\nWould you like to automatically update your .env file "
+                "with this session string? (y/N): "
             )
         except EOFError:
             choice = "n"
         if choice.lower() == "y":
             try:
-                with open(".env", "r") as file:
+                # python-dotenv reads .env as UTF-8; the locale default
+                # (cp1252, cp1251, cp936 on Windows) can't decode it.
+                with open(".env", "r", encoding="utf-8") as file:
                     env_contents = file.readlines()
 
                 session_string_line_found = False
@@ -273,7 +347,7 @@ def main() -> None:
                 if not session_string_line_found:
                     env_contents.append(f"{env_var}={session_string}\n")
 
-                with open(".env", "w") as file:
+                with open(".env", "w", encoding="utf-8") as file:
                     file.writelines(env_contents)
 
                 print("\n.env file updated successfully!")

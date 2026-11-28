@@ -2,7 +2,7 @@
 
 Telethon removed the ``offset`` keyword argument from ``iter_participants``
 (present in older releases, gone in 1.42). get_participants must paginate by
-fetching up to the end of the requested page and slicing locally, without
+skipping the prefix locally and looking one result ahead when allowed, without
 ever passing ``offset`` to the client. These tests run fully offline against
 a fake client; no Telegram session is touched.
 """
@@ -68,7 +68,7 @@ async def test_page_one_returns_first_slice(fake_client):
     result = await groups.get_participants(chat_id=-1003957110353, page=1, page_size=10)
     ids, text = parse_result(result)
     assert ids == list(range(1, 11))
-    assert fake_client.calls[0]["limit"] == 10
+    assert fake_client.calls[0]["limit"] == 11
     assert "Page 1" in text
     assert "page 2" in text  # has_more footer
 
@@ -78,8 +78,8 @@ async def test_page_two_returns_second_slice(fake_client):
     result = await groups.get_participants(chat_id=-1003957110353, page=2, page_size=10)
     ids, text = parse_result(result)
     assert ids == list(range(11, 21))
-    # Fetches up to the end of page 2, then slices locally.
-    assert fake_client.calls[0]["limit"] == 20
+    # One extra result verifies whether another page exists.
+    assert fake_client.calls[0]["limit"] == 21
     assert "Page 2" in text
 
 
@@ -104,6 +104,16 @@ async def test_deep_page_over_limit_is_rejected_without_fetching(fake_client):
     assert "cannot exceed 10000" in result
     # Must reject before ever touching the client, otherwise the guard is worthless.
     assert fake_client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_page_at_cap_never_looks_past_it(fake_client):
+    fake_client.total = 10001
+    result = await groups.get_participants(chat_id=-1003957110353, page=1000, page_size=10)
+    ids, text = parse_result(result)
+    assert ids == list(range(9991, 10001))
+    assert fake_client.calls[0]["limit"] == 10000
+    assert "more results" not in text
 
 
 def test_real_telethon_has_no_offset_kwarg():
