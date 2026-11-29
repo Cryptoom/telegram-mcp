@@ -19,8 +19,9 @@ from telegram_mcp.tools import messages
 NOW = datetime(2026, 10, 19, 9, 0, tzinfo=timezone.utc)
 IVAN = types.User(id=101, first_name="Ivan", access_hash=11)
 MARIA = types.User(id=202, first_name="Maria", access_hash=22)
-GROUP = types.Chat(id=303, title="G", photo=types.ChatPhotoEmpty(), participants_count=3,
-                   date=NOW, version=1)
+GROUP = types.Chat(
+    id=303, title="G", photo=types.ChatPhotoEmpty(), participants_count=3, date=NOW, version=1
+)
 
 
 class AccountServer(TelegramClient):
@@ -46,9 +47,7 @@ class AccountServer(TelegramClient):
             if self.dedupe:
                 ids = list(dict.fromkeys(ids))
             found = [
-                self.server.get(i) or types.MessageEmpty(id=i)
-                for i in ids
-                if i not in self.omit
+                self.server.get(i) or types.MessageEmpty(id=i) for i in ids if i not in self.omit
             ]
             return types.messages.Messages(messages=found, topics=[], chats=[], users=[])
         if isinstance(request, functions.messages.DeleteMessagesRequest):
@@ -58,9 +57,11 @@ class AccountServer(TelegramClient):
 
 
 PEERS = {
-    10: types.PeerUser(101), 11: types.PeerUser(101),   # chat with Ivan
-    20: types.PeerUser(202),                            # chat with Maria
-    30: types.PeerChat(303), 31: types.PeerChat(303),   # basic group
+    10: types.PeerUser(101),
+    11: types.PeerUser(101),  # chat with Ivan
+    20: types.PeerUser(202),  # chat with Maria
+    30: types.PeerChat(303),
+    31: types.PeerChat(303),  # basic group
 }
 ENT = {101: IVAN, 202: MARIA, 303: GROUP}
 
